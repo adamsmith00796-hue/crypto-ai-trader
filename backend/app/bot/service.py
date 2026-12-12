@@ -6,6 +6,7 @@ Paper trading only: no exchange keys, no real orders.
 from __future__ import annotations
 
 import asyncio
+import calendar
 import json
 import time
 
@@ -106,6 +107,20 @@ def _health(paper: dict | None, bt: dict, hold_btc: list, bt_stats: dict) -> dic
 
 _prep: dict | None = None  # last prepared market data, reused by live trading
 _bt_curve: list = []  # the full backtest curve, to compare with the real account
+
+
+def _week(live: dict) -> dict | None:
+    """The real account against the same rules over the last 7 days, from the daily equity snapshots."""
+    snaps = json.loads(live_trading.EQUITY_FILE.read_text()) if live_trading.EQUITY_FILE.exists() else {}
+    since = engine._day(time.time() * 1000 - 7 * DAY_MS)
+    start_day = min((d for d in snaps if d >= since), default=None)
+    if not start_day or live.get("equity") is None or not _bt_curve:
+        return None
+    start_ms = calendar.timegm(time.strptime(start_day, "%Y-%m-%d")) * 1000  # UTC midnight, whatever the server clock
+    test = [v for t, v in _bt_curve if t >= start_ms]
+    if len(test) < 2:
+        return None
+    return {"from": start_day, "live_pct": (live["equity"] / snaps[start_day] - 1) * 100, "test_pct": (test[-1] / test[0] - 1) * 100}
 
 
 def _versus(live: dict) -> dict | None:
@@ -270,6 +285,7 @@ async def _refresh_once() -> None:
     state["live"] = await timed("sync", live_trading.sync, _prep, candles, live, SAFETY, news_brake.brake_days(), hourly)
     state["waiting"] = checkin.why_waiting(state)
     state["versus"] = _versus(state["live"])
+    state["week"] = _week(state["live"])
     day = engine._day(time.time() * 1000)
     _checks[day] = _checks.get(day, 0) + 1
     btc_h = [r for rows in (hourly.get("BTC") or {}).values() for r in rows][-48:]

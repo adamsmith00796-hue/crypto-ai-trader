@@ -13,6 +13,7 @@ from .data import DATA_DIR
 
 CHECKIN_FILE = DATA_DIR / "checkin.json"
 CHECKIN_HOUR = 9  # Sydney time
+WEEK_GAP = 5.0  # percentage points between the real account and the tests that is worth a look
 log = logging.getLogger(__name__)
 
 
@@ -47,6 +48,12 @@ def message(state: dict) -> str:
     lines = [f"☀️ Bot check-in: ${live.get('equity') or 0:,.0f} (${live.get('usdc') or 0:,.0f} cash, holding {holding})"]
     if why := state.get("waiting"):
         lines.append(why)
+    week = state.get("week")
+    if week and datetime.now(alerts.LOCAL_TZ).weekday() == 0:  # Mondays: the weekly live-vs-test check
+        gap = week["live_pct"] - week["test_pct"]
+        lines.append(f"📊 Week since {week['from']}: real {week['live_pct']:+.1f}%, same rules tested {week['test_pct']:+.1f}%"
+                     + (f". ⚠️ {abs(gap):.1f} points {'behind' if gap < 0 else 'ahead of'} the tests: Claude should check why."
+                        if abs(gap) > WEEK_GAP else ". On track."))
     health = (state.get("health") or {}).get("verdict")
     if health:
         lines.append(f"Health: {health}")
