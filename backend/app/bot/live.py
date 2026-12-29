@@ -11,8 +11,9 @@ Settings, all in backend/.env (gitignored, never committed, never logged):
   HL_API_PRIVATE_KEY  the private key of a Hyperliquid API wallet ("agent"). An API wallet can
                       trade but CANNOT withdraw. Create it in Hyperliquid under More > API.
 
-Guards: refuses to trade an account worth more than MAX_ACCOUNT_USD (wrong wallet protection),
-never repeats the same coin/side on the same day, skips orders under Hyperliquid's $10 minimum,
+Guards: makes no new buys in an account worth more than MAX_ACCOUNT_USD (wrong wallet protection),
+but still sells and stops out what the bot itself bought, so a stop can't be blocked by the account
+growing past the limit. Never repeats the same coin/side on the same day, skips orders under Hyperliquid's $10 minimum,
 and follows the engine's safety switch and news brake.
 """
 
@@ -36,7 +37,12 @@ ORDER_LOG = DATA_DIR / "live_orders.jsonl"
 EQUITY_FILE = DATA_DIR / "live_equity.json"  # account value at the first check of each UTC day
 MAX_ACCOUNT_USD = 1000.0
 MIN_ORDER_USD = 10.0
-SLIPPAGE = 0.02
+SLIPPAGE = 0.02  # sells: worst price accepted vs the mid. Wide on purpose: an exit or stop must go through.
+# Buys: worst price accepted vs the mid on the 1st, 2nd and 3rd try of the day. The backtest assumes about
+# 0.05% slippage, so a buy that can only fill 2% away (thin coins: PUMP, XPL, PENGU) waits for the next
+# 5-minute check rather than paying it straight away. The last try still accepts 2%, so buys aren't lost.
+BUY_SLIPPAGE = (0.005, 0.01, 0.02)
+TEST_SLIPPAGE_PCT = 0.05  # what engine.COST assumes for slippage per side (on top of a 0.07% fee)
 PRICE_CHECK = 0.03  # hold a BUY when Binance (signals) and Hyperliquid (trades) disagree by more than this
 FALLBACK_STOP = 0.20  # a real position the replay lost track of is still sold if it falls this far below its buy price
 TIMEOUT = 15  # seconds per Hyperliquid request; without it one hung connection stops all trading
@@ -142,13 +148,15 @@ class Account:
         by_token = {b["coin"]: float(b["total"]) for b in self.info.spot_user_state(self.address)["balances"]}
         return by_token.get("USDC", 0.0), {c: by_token.get(t, 0.0) for c, t in TOKENS.items() if by_token.get(t)}
 
-    def market(self, coin: str, is_buy: bool, size: float) -> dict:
+    def market(self, coin: str, is_buy: bool, size: float, slippage: float = SLIPPAGE) -> dict:
+        """Immediate-or-cancel order that fills only up to `slippage` away from the mid (the SDK's
+        market_open). Anything it can't fill within that price is cancelled, never left resting."""
         pair = self.pair(coin)
         decimals = self.info.asset_to_sz_decimals[self.info.name_to_asset(pair)]
         size = math.floor(size * 10 ** decimals) / 10 ** decimals
         if size <= 0:
             return {"ok": False, "error": "size rounds to zero"}
-        resp = self.exchange.market_open(pair, is_buy, size, slippage=SLIPPAGE)
+        resp = self.exchange.market_open(pair, is_buy, size, slippage=slippage)
         status = (resp.get("response", {}).get("data", {}).get("statuses") or [{}])[0] if resp.get("status") == "ok" else {}
         if "filled" in status:
             f = status["filled"]
@@ -197,8 +205,33 @@ def fills() -> list[dict]:
         r = o.get("result") or {}
         if r.get("ok") and o.get("network") == "live":
             out.append({"t": int(o["t"] * 1000), "side": o["side"], "coin": o["coin"], "all": bool(o.get("all")),
-                        "usd": r["size"] * r["price"], "size": r["size"], "price": r["price"]})
+                        "usd": r["size"] * r["price"], "size": r["size"], "price": r["price"], "mid": o.get("mid")})
     return out
+
+
+def own_sizes() -> dict[str, float]:
+    """Token amount per coin that the bot itself bought and hasn't sold yet (from its order log)."""
+    held: dict[str, float] = {}
+    for f in fills():
+        if f["side"] == "buy":
+            held[f["coin"]] = held.get(f["coin"], 0.0) + f["size"]
+        elif f["all"]:
+            held.pop(f["coin"], None)
+        else:
+            held[f["coin"]] = max(0.0, held.get(f["coin"], 0.0) - f["size"])
+    return {c: v for c, v in held.items() if v > 0}
+
+
+def realised_costs(since_ms: int = 0) -> dict | None:
+    """Real slippage paid: average % between the mid price when an order was sent and its average fill,
+    counted against you (buying above the mid or selling below it). Only orders logged with a mid count
+    (from this change on). Fees are on top, as in the backtest. None until there is an order to count."""
+    slips = [(f["price"] / f["mid"] - 1) * (100 if f["side"] == "buy" else -100)
+             for f in fills() if f.get("mid") and f["t"] >= since_ms]
+    if not slips:
+        return None
+    return {"orders": len(slips), "avg_pct": sum(slips) / len(slips), "worst_pct": max(slips),
+            "test_pct": TEST_SLIPPAGE_PCT}
 
 
 def price_mismatch(orders: list[dict], px: dict[str, float], live_candles: dict) -> dict[str, tuple[float, float]]:
@@ -377,8 +410,17 @@ def _sync(prep: dict, candles: dict, live_candles: dict, safety: float, no_buy_d
         out["orders"] = orders
 
         if equity > MAX_ACCOUNT_USD:
-            out["error"] = f"Account worth ${equity:,.0f}, above the ${MAX_ACCOUNT_USD:,.0f} safety limit: not trading"
-            return out
+            # Wrong-wallet guard: no new buys, and only sell what the bot itself bought (never someone's
+            # other coins in a wrong wallet). Exits and stops still run, so growth past the limit can't
+            # leave a falling position without its stop.
+            own = own_sizes()
+            orders = [o for o in orders if o["side"] == "sell" and own.get(o["coin"], 0.0) > 0]
+            for o in orders:
+                o["max_size"] = own[o["coin"]]
+            note = (f"Account worth ${equity:,.0f}, above the ${MAX_ACCOUNT_USD:,.0f} safety limit: no new buys "
+                    "(the bot's own sells and stops still run). Raise MAX_ACCOUNT_USD if this is the right wallet.")
+            out["error"] = f"{out['error']} · {note}" if out["error"] else note
+            out["orders"] = orders
         if mode == "dry-run" or not orders:
             return out
         if not cfg["key"]:
@@ -397,13 +439,23 @@ def _sync(prep: dict, candles: dict, live_candles: dict, safety: float, no_buy_d
                 continue
             price = px[o["coin"]]
             size = amounts.get(o["coin"], 0.0) if o["all"] else o["usd"] / price
-            o["result"] = r = acct.market(o["coin"], o["side"] == "buy", size)
+            if "max_size" in o:  # over the account limit: never sell more than the bot itself bought
+                size = min(size, o.pop("max_size"))
+            buy = o["side"] == "buy"
+            slip = BUY_SLIPPAGE[min(entry["tries"], len(BUY_SLIPPAGE) - 1)] if buy else SLIPPAGE
+            o["mid"] = price  # Hyperliquid mid when sent: realised_costs() compares the fill with it
+            o["result"] = r = acct.market(o["coin"], buy, size, slip)
             label = "TESTNET" if network == "testnet" else "LIVE"
             if r["ok"]:
                 alerts.send(f"{'🟢 BUY' if o['side'] == 'buy' else '🔴 SELL'} {o['coin']} ({label})\n"
                             f"{r['size']:g} at ${r['price']:,.4g} = ${r['size'] * r['price']:,.2f}")
-            entry = {"done": r["ok"], "tries": entry["tries"] + 1}
-            if not r["ok"]:
+            # a buy that only part-filled within its price limit isn't done: a later check may top it up
+            entry = {"done": r["ok"] and (not buy or r["size"] >= 0.9 * size), "tries": entry["tries"] + 1}
+            last_try = entry["tries"] >= (SELL_ALL_TRIES if sell_all else MAX_TRIES)
+            if not r["ok"] and buy and not last_try:
+                alerts.send(f"⏳ {label} buy {o['coin']} found no sellers within {slip:.1%} of ${price:,.4g}. "
+                            "Trying again at the next check with a wider limit.")
+            elif not r["ok"]:
                 alerts.send(f"⚠️ {label} order FAILED ({entry['tries']}/{SELL_ALL_TRIES if sell_all else MAX_TRIES}): "
                             f"{o['side']} {o['coin']}\n{r['error']}")
             ledger[key] = entry

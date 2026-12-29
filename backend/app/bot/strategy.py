@@ -1,6 +1,6 @@
 """The six-dot rules, computed per coin on closed daily candles.
 
-These are the exact rules that were backtested (Jan 2021 onwards, 0.15% cost per side):
+These are the exact rules that were backtested (Jan 2021 onwards, 0.12% cost per side: engine.COST):
 
   1 Trend       close above its 100-day average
   2 Momentum    higher than 28 days ago

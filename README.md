@@ -29,7 +29,8 @@ for spot trading (BTC, ETH, SOL, ZEC, NEAR, HYPE, ENA, PUMP, XPL, PENGU).
 **...and only while the market weather is good:** Bitcoin closes above its 200-day average.
 Below that line, no new buys at all.
 
-**Money:** 30% Bitcoin core, 70% split across up to 3 other green coins (strongest first).
+**Money:** one pot split across up to 3 green coins, strongest first, with Bitcoin competing like any other coin
+(since 30 Oct 2026; before that it kept a fixed 30% Bitcoin core).
 
 **It sells when:**
 - 2 of Trend, Momentum and Breakout turn red, or
@@ -50,13 +51,26 @@ Below that line, no new buys at all.
 |---|---|---|---|---|---|---|
 | Bot | +164% | 0% | +98% | +45% | +26% | +58% |
 
-144 trades, 48% winners: it loses small often and wins big occasionally. Coin list is today's,
-so coins that collapsed before being listed are missing (survivorship bias); treat the numbers as
-optimistic.
+144 trades, 48% winners: it loses small often and wins big occasionally.
+
+**Treat these numbers as the best case, not the expected case.** Two things inflate them:
+
+- **The "unseen" years aren't unseen any more.** Every rule change since October 2026 (tighter stop,
+  Bitcoin 200-day filter, dropping Calm, one pot) was kept only after it also won on 2024-26. Each
+  of those checks used up a little of that data, so 2024-26 now partly measures how well the rules
+  were tuned, not how well they'll do.
+- **The coin list is today's.** Coins that collapsed and were never listed on Hyperliquid are missing
+  (survivorship bias), and coins like HYPE and ZEC are on the list partly because they did well.
+
+`backend/backtest_check.py` reruns the same rules with higher costs, each period as its own account,
+and coin lists without hindsight (see [Checking the numbers](#checking-the-numbers)). The only clean
+test left is forward: **the rules are frozen from 30 Dec 2026**, and only results after that date
+count. Changing a rule restarts that clock.
 
 ## Live results (honest)
 
-Live since 27 Sep 2026 with about US$700. As of 18 Oct 2026 it's **down about 12%**, during a
+Live since 27 Sep 2026 with about US$700. As of 18 Oct 2026 (last update here; the dashboard and
+the morning Telegram check-in have the current figures) it's **down about 12%**, during a
 falling, choppy market where the backtest itself is down about 18% over the same weeks. Trend
 following makes its money in a few strong runs and gives some back in between.
 
@@ -85,7 +99,12 @@ See `research_notes/` and `reports/` for details.
 - **Trade-only key:** a Hyperliquid API ("agent") wallet that can trade but **cannot withdraw**.
 - **Safety switch:** if the account falls 40% below its peak, it sells everything and stops.
 - **News brake:** no new buys on days with 2+ crisis headlines (hacks, collapses, frozen withdrawals).
-- **Wrong-wallet guard:** refuses to trade an account worth more than a set limit.
+- **Wrong-wallet guard:** makes no new buys in an account worth more than a set limit (US$1,000), and
+  only sells what the bot itself bought. Its own exits and stops still run above the limit.
+- **Buy price limits:** buys only fill within 0.5% of the mid price, then 1%, then 2% on later
+  checks, so thin coins don't eat the edge. Sells always accept up to 2%, so stops get out.
+- **Real-cost check:** every Monday the check-in compares the slippage really paid with the 0.05%
+  the backtest assumes.
 - **Order rules:** never repeats the same coin and side on the same day; ignores tiny differences
   so price drift doesn't burn fees; tops up when idle cash builds up.
 - **Health check:** ON TRACK / WATCH / WARNING / STOPPED, compared with the backtest.
@@ -130,6 +149,17 @@ HL_MODE=dry-run               # off | dry-run | testnet | live
 HL_ACCOUNT_ADDRESS=0x...      # your main Hyperliquid wallet (public address)
 HL_API_PRIVATE_KEY=...        # an API (agent) wallet key: can trade, cannot withdraw
 ```
+
+### Checking the numbers
+
+```bash
+cd backend
+./venv/bin/python backtest_check.py
+```
+
+Reads the price history the bot has already cached (no downloads, no exchange calls) and prints the
+same rules at 0.12%, 0.25% and 0.40% costs, 2021-23 and 2024+ as separate accounts, BTC and ETH only,
+the list without ZEC, and, once there are 10 logged orders, the bot's real costs.
 
 Start with `HL_MODE=dry-run`: it shows the orders it would place without placing any.
 `python -m app.bot.live` prints the same thing once.
