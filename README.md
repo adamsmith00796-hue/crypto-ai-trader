@@ -84,7 +84,7 @@ See `research_notes/` and `reports/` for details.
 
 - **Trade-only key:** a Hyperliquid API ("agent") wallet that can trade but **cannot withdraw**.
 - **Safety switch:** if the account falls 40% below its peak, it sells everything and stops.
-- **News brake:** no new buys on days with 2+ crisis headlines (hacks, collapses, frozen withdrawals).
+- **News brake:** no new buys on days with a crisis headline about Hyperliquid or USDC, where the bot's money sits.
 - **Wrong-wallet guard:** refuses to trade an account worth more than a set limit.
 - **Order rules:** never repeats the same coin and side on the same day; ignores tiny differences
   so price drift doesn't burn fees; tops up when idle cash builds up.
