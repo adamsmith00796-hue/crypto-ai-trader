@@ -14,6 +14,13 @@ from .data import DATA_DIR
 CHECKIN_FILE = DATA_DIR / "checkin.json"
 CHECKIN_HOUR = 9  # Sydney time
 WEEK_GAP = 5.0  # percentage points between the real account and the tests that is worth a look
+# Jobs only Adam can do, added to the 9am check-in on these Sydney dates. Delete once done.
+REMINDERS = [
+    (("2027-03-03", "2027-03-10", "2027-03-17", "2027-03-22", "2027-03-24", "2027-03-25"),
+     "🔑 REMINDER, two jobs before 25 March. 1) New Hyperliquid trading key: the current one expires 26 March and "
+     "without it the bot can't buy, sell or use its stops. 2) Tailscale: turn off key expiry for crypto-bot (sign in "
+     "with Google) or the dashboard stops opening. Message Claude and it will walk you through both."),
+]
 log = logging.getLogger(__name__)
 
 
@@ -59,6 +66,8 @@ def message(state: dict) -> str:
         lines.append(f"Health: {health}")
     if live.get("error"):
         lines.append(f"⚠️ {live['error']}")
+    today = datetime.now(alerts.LOCAL_TZ).date().isoformat()
+    lines += [text for days, text in REMINDERS if today in days]
     return "\n".join(lines)
 
 
