@@ -54,6 +54,13 @@ def message(state: dict) -> str:
         lines.append(f"📊 Week since {week['from']}: real {week['live_pct']:+.1f}%, same rules tested {week['test_pct']:+.1f}%"
                      + (f". ⚠️ {abs(gap):.1f} points {'behind' if gap < 0 else 'ahead of'} the tests: Claude should check why."
                         if abs(gap) > WEEK_GAP else ". On track."))
+    if datetime.now(alerts.LOCAL_TZ).weekday() == 0:  # Mondays: real trading costs against the test's
+        from . import live as live_trading  # here, not at the top: live imports alerts too
+        cost = live_trading.realised_costs()
+        if cost:
+            lines.append(f"💸 Real slippage: {cost['avg_pct']:.2f}% a trade on average, worst {cost['worst_pct']:.2f}% "
+                         f"({cost['orders']} orders). The test assumes {cost['test_pct']:.2f}%"
+                         + (". ⚠️ Costs are eating the edge: Claude should check." if cost["avg_pct"] > 3 * cost["test_pct"] else "."))
     health = (state.get("health") or {}).get("verdict")
     if health:
         lines.append(f"Health: {health}")
